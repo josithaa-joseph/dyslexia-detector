@@ -1,0 +1,11 @@
+# Virtual environments
+venv/
+.venv/
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local machine files
+.DS_Store
