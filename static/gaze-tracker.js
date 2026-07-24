@@ -34,7 +34,7 @@
     "https://cdn.jsdelivr.net/npm/webgazer@3.5.3/dist/mediapipe/face_mesh";
 
   /** Max distance (px) between points still considered part of one fixation. */
-  var FIXATION_RADIUS_PX = 30;
+  var FIXATION_RADIUS_PX = 90; // Tuned based on ~56 px baseline stddev
 
   /** Minimum duration (ms) before a cluster counts as a fixation. */
   var FIXATION_MIN_DURATION_MS = 100;
