@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GazeTracker — standalone test</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 24px;
+      line-height: 1.5;
+      color: #222;
+    }
+
+    h1 { margin-top: 0; }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 20px 0;
+    }
+
+    button {
+      padding: 10px 18px;
+      font-size: 15px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      background: #2196f3;
+      color: #fff;
+    }
+
+    button:disabled {
+      background: #bbb;
+      cursor: not-allowed;
+    }
+
+    button.secondary { background: #607d8b; }
+    button.danger { background: #e53935; }
+
+    #status {
+      padding: 12px 16px;
+      border-radius: 6px;
+      background: #f5f5f5;
+      margin-bottom: 20px;
+      min-height: 48px;
+    }
+
+    #status.face-lost { background: #ffebee; color: #c62828; }
+    #status.face-found { background: #e8f5e9; color: #2e7d32; }
+
+    .sample-text {
+      border: 1px solid #ddd;
+      border-radius: 8px;
+      padding: 20px;
+      margin: 24px 0;
+      font-size: 18px;
+      line-height: 1.8;
+    }
+
+    pre {
+      background: #263238;
+      color: #eceff1;
+      padding: 16px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 13px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    h2 { margin-top: 32px; font-size: 1.1rem; }
+  </style>
+</head>
+<body>
+  <h1>GazeTracker test page</h1>
+  <p>
+    Use this page to verify the module before wiring it into the main app.
+    WebGazer needs <strong>localhost</strong> or <strong>HTTPS</strong> and webcam permission.
+  </p>
+
+  <div id="status">Click “Initialize” to load WebGazer and enable the camera.</div>
+
+  <div class="controls">
+    <button id="btn-init">Initialize</button>
+    <button id="btn-calibrate" disabled>Calibrate</button>
+    <button id="btn-toggle" disabled>Start recording</button>
+  </div>
+
+  <div class="sample-text">
+    <p>The quick brown fox jumps over the lazy dog. Read this paragraph naturally while recording — gaze samples and fixations will appear below when you stop.</p>
+  </div>
+
+  <h2>Gaze data (<code>getData()</code>)</h2>
+  <pre id="output-data">(no data yet)</pre>
+
+  <h2>Fixations (<code>getFixations()</code>)</h2>
+  <pre id="output-fixations">(no fixations yet)</pre>
+
+  <!-- GazeTracker loads WebGazer from CDN inside init() -->
+  <script src="gaze-tracker.js"></script>
+  <script>
+    var statusEl = document.getElementById("status");
+    var btnInit = document.getElementById("btn-init");
+    var btnCalibrate = document.getElementById("btn-calibrate");
+    var btnToggle = document.getElementById("btn-toggle");
+    var outputData = document.getElementById("output-data");
+    var outputFixations = document.getElementById("output-fixations");
+
+    var isRecording = false;
+
+    function setStatus(message, cssClass) {
+      statusEl.textContent = message;
+      statusEl.className = cssClass || "";
+    }
+
+    // Face tracking hooks — useful feedback during testing.
+    GazeTracker.onFaceLost(function () {
+      setStatus("Face lost — look back at the camera.", "face-lost");
+    });
+
+    GazeTracker.onFaceFound(function () {
+      setStatus("Face detected.", "face-found");
+    });
+
+    btnInit.addEventListener("click", function () {
+      btnInit.disabled = true;
+      setStatus("Loading WebGazer and requesting camera access…");
+
+      GazeTracker.init()
+        .then(function () {
+          setStatus("Initialized. Calibrate before recording for best accuracy.");
+          btnCalibrate.disabled = false;
+          btnToggle.disabled = false;
+        })
+        .catch(function (err) {
+          setStatus("Init failed: " + err.message);
+          btnInit.disabled = false;
+          console.error(err);
+        });
+    });
+
+    btnCalibrate.addEventListener("click", function () {
+      btnCalibrate.disabled = true;
+      setStatus("Calibration in progress — click each dot 3 times while looking at it.");
+
+      GazeTracker.calibrate(function () {
+        setStatus("Calibration complete. You can start recording.");
+        btnCalibrate.disabled = false;
+      });
+    });
+
+    btnToggle.addEventListener("click", function () {
+      if (!isRecording) {
+        GazeTracker.start();
+        isRecording = true;
+        btnToggle.textContent = "Stop recording";
+        btnToggle.classList.add("danger");
+        btnCalibrate.disabled = true;
+        setStatus("Recording… read the sample text above.");
+        outputData.textContent = "(recording…)";
+        outputFixations.textContent = "(recording…)";
+      } else {
+        GazeTracker.stop();
+        isRecording = false;
+        btnToggle.textContent = "Start recording";
+        btnToggle.classList.remove("danger");
+        btnCalibrate.disabled = false;
+
+        var data = GazeTracker.getData();
+        var fixations = GazeTracker.getFixations();
+
+        outputData.textContent = JSON.stringify(data, null, 2);
+        outputFixations.textContent = JSON.stringify(fixations, null, 2);
+
+        setStatus(
+          "Stopped. Captured " +
+            data.length +
+            " gaze samples and " +
+            fixations.length +
+            " fixations."
+        );
+      }
+    });
+  </script>
+</body>
+</html>
