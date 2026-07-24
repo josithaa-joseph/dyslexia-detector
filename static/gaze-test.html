@@ -92,7 +92,7 @@
     <button id="btn-toggle" disabled>Start recording</button>
   </div>
 
-  <div class="sample-text">
+  <div id="reading-text" class="sample-text">
     <p>The quick brown fox jumps over the lazy dog. Read this paragraph naturally while recording — gaze samples and fixations will appear below when you stop.</p>
   </div>
 
@@ -101,6 +101,10 @@
 
   <h2>Fixations (<code>getFixations()</code>)</h2>
   <pre id="output-fixations">(no fixations yet)</pre>
+
+  <h2>Reading-metrics test</h2>
+  <button id="btn-metrics" class="secondary">Run sample metrics</button>
+  <pre id="output-metrics">(not run yet)</pre>
 
   <!-- GazeTracker loads WebGazer from CDN inside init() -->
   <script src="gaze-tracker.js"></script>
@@ -111,6 +115,9 @@
     var btnToggle = document.getElementById("btn-toggle");
     var outputData = document.getElementById("output-data");
     var outputFixations = document.getElementById("output-fixations");
+    var outputMetrics = document.getElementById("output-metrics");
+    var readingText = document.getElementById("reading-text");
+    var btnMetrics = document.getElementById("btn-metrics");
 
     var isRecording = false;
 
@@ -186,6 +193,23 @@
             " fixations."
         );
       }
+    });
+
+    // Hand-built fixations use viewport coordinates. The third fixation jumps
+    // left on the same line, so the test should report one regression.
+    btnMetrics.addEventListener("click", function () {
+      var rect = readingText.getBoundingClientRect();
+      var sampleFixations = [
+        { x: rect.left + 90, y: rect.top + 15, startTime: 0, duration: 180 },
+        { x: rect.left + 220, y: rect.top + 15, startTime: 250, duration: 170 },
+        { x: rect.left + 140, y: rect.top + 15, startTime: 480, duration: 190 },
+      ];
+      outputMetrics.textContent = JSON.stringify(
+        GazeTracker.computeReadingMetrics(sampleFixations, readingText),
+        null,
+        2
+      );
+      GazeTracker.renderScanpath(sampleFixations, readingText);
     });
   </script>
 </body>

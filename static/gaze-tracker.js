@@ -384,6 +384,182 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Reading metrics
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Return one rectangle for each visual line created by wrapped text.
+   * Range.getClientRects() runs on each text node because a single text node
+   * can be rendered as several fragments when its paragraph wraps.
+   */
+  function getVisualLines(readingTextElement) {
+    var walker = document.createTreeWalker(
+      readingTextElement,
+      NodeFilter.SHOW_TEXT
+    );
+    var fragments = [];
+    var textNode;
+
+    while ((textNode = walker.nextNode())) {
+      if (!textNode.nodeValue.trim()) {
+        continue;
+      }
+
+      var range = document.createRange();
+      range.selectNodeContents(textNode);
+      var rects = range.getClientRects();
+      for (var i = 0; i < rects.length; i++) {
+        if (rects[i].width > 0 && rects[i].height > 0) {
+          fragments.push({
+            top: rects[i].top,
+            bottom: rects[i].bottom,
+            centerY: rects[i].top + rects[i].height / 2,
+          });
+        }
+      }
+    }
+
+    fragments.sort(function (a, b) {
+      return a.centerY - b.centerY;
+    });
+
+    var lines = [];
+    for (var j = 0; j < fragments.length; j++) {
+      var fragment = fragments[j];
+      var lastLine = lines[lines.length - 1];
+
+      // Inline children can create multiple rects on the same visual line.
+      // Merge fragments whose vertical centers are effectively identical (within 4px).
+      if (lastLine && Math.abs(fragment.centerY - lastLine.centerY) <= 4) {
+        lastLine.top = Math.min(lastLine.top, fragment.top);
+        lastLine.bottom = Math.max(lastLine.bottom, fragment.bottom);
+        lastLine.centerY =
+          lastLine.top + (lastLine.bottom - lastLine.top) / 2;
+      } else {
+        lines.push(fragment);
+      }
+    }
+
+    return lines;
+  }
+
+  /**
+   * Filter fixations to keep those that fall within an element's
+   * bounding box, expanded by a vertical margin (default 80px) and
+   * horizontal margin (default 50px).
+   */
+  function filterFixationsToElement(
+    fixations,
+    element,
+    verticalMarginPx,
+    horizontalMarginPx
+  ) {
+    if (!element || !Array.isArray(fixations)) {
+      return Array.isArray(fixations) ? fixations : [];
+    }
+
+    var vMargin = typeof verticalMarginPx === "number" ? verticalMarginPx : 80;
+    var hMargin = typeof horizontalMarginPx === "number" ? horizontalMarginPx : 50;
+
+    var rect = element.getBoundingClientRect();
+    var minX = rect.left - hMargin;
+    var maxX = rect.right + hMargin;
+    var minY = rect.top - vMargin;
+    var maxY = rect.bottom + vMargin;
+
+    return fixations.filter(function (fix) {
+      return (
+        typeof fix === "object" &&
+        fix !== null &&
+        typeof fix.x === "number" &&
+        typeof fix.y === "number" &&
+        fix.x >= minX &&
+        fix.x <= maxX &&
+        fix.y >= minY &&
+        fix.y <= maxY
+      );
+    });
+  }
+
+  /**
+   * Compute reading metrics from viewport-coordinate fixation events.
+   */
+  function computeReadingMetrics(fixations, readingTextElement) {
+    var rawFixations = Array.isArray(fixations) ? fixations : [];
+    var safeFixations = filterFixationsToElement(
+      rawFixations,
+      readingTextElement,
+      80,
+      50
+    );
+    var lines = getVisualLines(readingTextElement);
+    var fixationCount = safeFixations.length;
+    var regressionCount = 0;
+    var durationTotal = 0;
+    var velocityTotal = 0;
+    var velocityCount = 0;
+    var previousFixation = null;
+    var previousLineIndex = -1;
+
+    for (var i = 0; i < fixationCount; i++) {
+      var fixation = safeFixations[i];
+      durationTotal += fixation.duration;
+
+      // Both Range rects and gaze samples are viewport-relative. Assign the
+      // fixation to the line whose vertical center is closest to its y value.
+      var nearestLineIndex = 0;
+      var nearestDistance = Infinity;
+      for (var lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+        var lineDistance = Math.abs(fixation.y - lines[lineIndex].centerY);
+        if (lineDistance < nearestDistance) {
+          nearestDistance = lineDistance;
+          nearestLineIndex = lineIndex;
+        }
+      }
+
+      if (previousFixation) {
+        // A backward move on one line, or any move to an earlier visual line,
+        // is counted as a reading regression.
+        if (
+          (nearestLineIndex === previousLineIndex &&
+            fixation.x < previousFixation.x - 20) ||
+          nearestLineIndex < previousLineIndex
+        ) {
+          regressionCount++;
+        }
+
+        var dx = fixation.x - previousFixation.x;
+        var dy = fixation.y - previousFixation.y;
+        var elapsedMs = fixation.startTime - previousFixation.startTime;
+        if (elapsedMs > 0) {
+          velocityTotal += Math.sqrt(dx * dx + dy * dy) / elapsedMs;
+          velocityCount++;
+        }
+      }
+
+      previousFixation = fixation;
+      previousLineIndex = nearestLineIndex;
+    }
+
+    var readingSpanMs = 0;
+    if (fixationCount > 0) {
+      var first = safeFixations[0];
+      var last = safeFixations[fixationCount - 1];
+      readingSpanMs = last.startTime + last.duration - first.startTime;
+    }
+
+    return {
+      fixationCount: fixationCount,
+      regressionCount: regressionCount,
+      regressionRatio: fixationCount ? regressionCount / fixationCount : 0,
+      avgFixationDuration: fixationCount ? durationTotal / fixationCount : 0,
+      fixationsPerSecond:
+        readingSpanMs > 0 ? (fixationCount * 1000) / readingSpanMs : 0,
+      saccadeVelocity: velocityCount ? velocityTotal / velocityCount : 0,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // Public API — attached to window.GazeTracker
   // ---------------------------------------------------------------------------
 
@@ -469,7 +645,30 @@
         console.error("GazeTracker.calibrate(): call init() first.");
         return;
       }
-      showCalibrationOverlay(onComplete);
+
+      // Show video preview ONLY during calibration
+      if (window.webgazer && typeof window.webgazer.showVideo === "function") {
+        try {
+          window.webgazer.showVideo(true);
+        } catch (e) {
+          console.warn("Error showing video during calibration:", e);
+        }
+      }
+
+      showCalibrationOverlay(function () {
+        // Automatically hide video preview once calibration finishes
+        if (window.webgazer && typeof window.webgazer.showVideo === "function") {
+          try {
+            window.webgazer.showVideo(false);
+          } catch (e) {
+            console.warn("Error hiding video after calibration:", e);
+          }
+        }
+
+        if (typeof onComplete === "function") {
+          onComplete();
+        }
+      });
     },
 
     /**
@@ -510,6 +709,157 @@
      */
     getFixations: function () {
       return fixations.slice();
+    },
+
+    computeReadingMetrics: computeReadingMetrics,
+    filterFixationsToElement: filterFixationsToElement,
+
+    /**
+     * Clear any existing scanpath SVG overlay from containerElement.
+     */
+    clearScanpath: function (containerElement) {
+      if (!containerElement) {
+        return;
+      }
+      var existingSvg = containerElement.querySelector(".scanpath-overlay");
+      if (existingSvg) {
+        existingSvg.parentNode.removeChild(existingSvg);
+      }
+    },
+
+    /**
+     * Render an SVG scanpath overlay over containerElement visualizing fixation locations,
+     * duration-scaled circles, sequence numbers, and directed saccade lines.
+     */
+    renderScanpath: function (fixations, containerElement) {
+      if (!containerElement) {
+        return;
+      }
+
+      // Remove any existing scanpath overlay in containerElement
+      var existingSvg = containerElement.querySelector(".scanpath-overlay");
+      if (existingSvg) {
+        existingSvg.parentNode.removeChild(existingSvg);
+      }
+
+      // Filter fixations to containerElement (with 80px vertical and 50px horizontal margin)
+      var rawFixations = Array.isArray(fixations) ? fixations : [];
+      var safeFixations = filterFixationsToElement(
+        rawFixations,
+        containerElement,
+        80,
+        50
+      );
+      if (safeFixations.length === 0) {
+        return;
+      }
+
+      // Ensure containerElement has relative positioning so absolute SVG overlays correctly
+      var computedStyle = window.getComputedStyle(containerElement);
+      if (computedStyle.position === "static") {
+        containerElement.style.position = "relative";
+      }
+
+      var containerRect = containerElement.getBoundingClientRect();
+
+      // Create SVG overlay element
+      var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "scanpath-overlay");
+      svg.style.cssText = [
+        "position: absolute",
+        "top: 0",
+        "left: 0",
+        "width: 100%",
+        "height: 100%",
+        "pointer-events: none",
+        "z-index: 10",
+        "overflow: visible",
+      ].join(";");
+
+      // Define arrowhead marker for directed saccade lines
+      var defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+      var marker = document.createElementNS("http://www.w3.org/2000/svg", "marker");
+      marker.setAttribute("id", "saccade-arrow");
+      marker.setAttribute("viewBox", "0 0 10 10");
+      marker.setAttribute("refX", "8");
+      marker.setAttribute("refY", "5");
+      marker.setAttribute("markerWidth", "6");
+      marker.setAttribute("markerHeight", "6");
+      marker.setAttribute("orient", "auto-start-reverse");
+
+      var path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+      path.setAttribute("fill", "#e91e63");
+
+      marker.appendChild(path);
+      defs.appendChild(marker);
+      svg.appendChild(defs);
+
+      // Convert fixations to container-relative coordinates and clamp inside container bounds
+      var points = safeFixations.map(function (fix) {
+        var rawX = fix.x - containerRect.left;
+        var rawY = fix.y - containerRect.top;
+
+        var clampedX = Math.max(10, Math.min(containerRect.width - 10, rawX));
+        var clampedY = Math.max(10, Math.min(containerRect.height - 10, rawY));
+
+        return {
+          x: clampedX,
+          y: clampedY,
+          duration: fix.duration || 100,
+        };
+      });
+
+      // 1. Draw directed saccade lines between consecutive fixations
+      for (var i = 0; i < points.length - 1; i++) {
+        var p1 = points[i];
+        var p2 = points[i + 1];
+
+        var line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        line.setAttribute("x1", p1.x);
+        line.setAttribute("y1", p1.y);
+        line.setAttribute("x2", p2.x);
+        line.setAttribute("y2", p2.y);
+        line.setAttribute("stroke", "#e91e63");
+        line.setAttribute("stroke-width", "2");
+        line.setAttribute("stroke-opacity", "0.75");
+        line.setAttribute("marker-end", "url(#saccade-arrow)");
+
+        svg.appendChild(line);
+      }
+
+      // 2. Draw fixation circles (radius scaled by duration) and sequence numbers
+      points.forEach(function (pt, idx) {
+        var radius = Math.max(12, Math.min(42, Math.sqrt(pt.duration) * 1.4));
+
+        var group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+
+        var circle = document.createElementNS(
+          "http://www.w3.org/2000/svg",
+          "circle"
+        );
+        circle.setAttribute("cx", pt.x);
+        circle.setAttribute("cy", pt.y);
+        circle.setAttribute("r", radius);
+        circle.setAttribute("fill", "rgba(233, 30, 99, 0.35)");
+        circle.setAttribute("stroke", "#c2185b");
+        circle.setAttribute("stroke-width", "2");
+
+        var text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        text.setAttribute("x", pt.x);
+        text.setAttribute("y", pt.y + 4);
+        text.setAttribute("text-anchor", "middle");
+        text.setAttribute("font-size", "11px");
+        text.setAttribute("font-weight", "bold");
+        text.setAttribute("fill", "#880e4f");
+        text.textContent = idx + 1;
+
+        group.appendChild(circle);
+        group.appendChild(text);
+        svg.appendChild(group);
+      });
+
+      containerElement.appendChild(svg);
     },
 
     /**
