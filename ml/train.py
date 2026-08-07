@@ -14,10 +14,11 @@ except ImportError:
 def train_and_evaluate_model(model_save_path: str = 'ml/dyslexia_model.pkl'):
     """
     Loads reading dataset, performs 80/20 train-test split, trains a RandomForestClassifier,
-    evaluates its performance, and exports the trained model.
+    evaluates its performance (Accuracy, Precision, Recall, F1-score, Confusion Matrix),
+    prints feature importances sorted from highest to lowest, and exports the trained model.
     """
     print("Generating reading benchmark dataset...")
-    df = generate_reading_dataset(num_samples=500, random_state=42)
+    df = generate_reading_dataset(num_samples=500, random_state=42, noise_level=0.15)
 
     feature_cols = [
         'regression_ratio',
@@ -51,6 +52,13 @@ def train_and_evaluate_model(model_save_path: str = 'ml/dyslexia_model.pkl'):
     f1 = f1_score(y_test, y_pred)
     cm = confusion_matrix(y_test, y_pred)
 
+    # Compute and sort feature importances
+    importances = clf.feature_importances_
+    importance_df = pd.DataFrame({
+        'feature': feature_cols,
+        'importance': importances
+    }).sort_values(by='importance', ascending=False).reset_index(drop=True)
+
     print("\n--- Model Evaluation Results ---")
     print(f"Accuracy:        {acc:.4f}")
     print(f"Precision:       {prec:.4f}")
@@ -58,7 +66,11 @@ def train_and_evaluate_model(model_save_path: str = 'ml/dyslexia_model.pkl'):
     print(f"F1-Score:        {f1:.4f}")
     print("\nConfusion Matrix:")
     print(cm)
-    print("--------------------------------\n")
+
+    print("\n--- Random Forest Feature Importances (Highest to Lowest) ---")
+    for _, row in importance_df.iterrows():
+        print(f"  {row['feature']:<25}: {row['importance']:.4f}")
+    print("-------------------------------------------------------------\n")
 
     # Ensure output directory exists
     os.makedirs(os.path.dirname(os.path.abspath(model_save_path)), exist_ok=True)
@@ -73,7 +85,8 @@ def train_and_evaluate_model(model_save_path: str = 'ml/dyslexia_model.pkl'):
         'precision': prec,
         'recall': rec,
         'f1_score': f1,
-        'confusion_matrix': cm
+        'confusion_matrix': cm,
+        'feature_importances': importance_df
     }
 
 

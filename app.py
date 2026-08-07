@@ -1,9 +1,12 @@
 import logging
-from flask import Flask, render_template, request, jsonify
-import json
-import numpy as np
-from scipy import stats
+import os
 import random
+import json
+import joblib
+import numpy as np
+import pandas as pd
+from scipy import stats
+from flask import Flask, render_template, request, jsonify
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,14 +25,44 @@ REQUIRED_METRIC_KEYS = [
     'fixationCount'
 ]
 
-# load pre-trained model here in real app
-# for this prototype, a simple statistical mock analysis is used
+MODEL_PATH = os.path.join(os.path.dirname(__file__), 'ml', 'dyslexia_model.pkl')
+dyslexia_model = None
+FEATURE_IMPORTANCES = {}
+FEATURE_COLS = [
+    'regression_ratio',
+    'avg_fixation_duration',
+    'fixations_per_second',
+    'saccade_velocity',
+    'gaze_variance_y'
+]
+
+
+def load_ml_model():
+    global dyslexia_model, FEATURE_IMPORTANCES
+    if os.path.exists(MODEL_PATH):
+        try:
+            dyslexia_model = joblib.load(MODEL_PATH)
+            if hasattr(dyslexia_model, 'feature_importances_'):
+                FEATURE_IMPORTANCES = {
+                    feat: round(float(imp), 4)
+                    for feat, imp in zip(FEATURE_COLS, dyslexia_model.feature_importances_)
+                }
+            logger.info("Loaded dyslexia ML model successfully from %s", MODEL_PATH)
+        except Exception as err:
+            logger.error("Failed to load ML model from %s: %s", MODEL_PATH, err)
+            dyslexia_model = None
+            FEATURE_IMPORTANCES = {}
+    else:
+        logger.warning("ML model file not found at %s. Falling back to heuristic scoring.", MODEL_PATH)
+
+
+load_ml_model()
+
 
 def mock_dyslexia_analysis(gaze_data):
     """
-    A mock analysis function that simulates the ViT model.
-    In reality, this would be a complex deep learning model.
-    For now, we just calculate some simple statistics and invent a score.
+    A mock analysis function that simulates eye-tracking metrics analysis.
+    For legacy gazeData payloads, calculates basic statistics and returns a risk score.
     """
     if not gaze_data:
         return 0.5  # default uncertainty
@@ -37,7 +70,6 @@ def mock_dyslexia_analysis(gaze_data):
     x_coords = [point['x'] for point in gaze_data]
     y_coords = [point['y'] for point in gaze_data]
 
-    # Calculate basic metrics mentioned in the paper
     total_distance = 0
     for i in range(1, len(x_coords)):
         dx = x_coords[i] - x_coords[i-1]
@@ -46,7 +78,6 @@ def mock_dyslexia_analysis(gaze_data):
 
     avg_distance = total_distance / len(x_coords) if len(x_coords) > 1 else 0
 
-    # Calculate "regressions" - movements to the left (for a left-to-right language)
     regressions = 0
     for i in range(1, len(x_coords)):
         if x_coords[i] < x_coords[i-1]:
@@ -54,34 +85,21 @@ def mock_dyslexia_analysis(gaze_data):
 
     regression_ratio = regressions / len(x_coords) if len(x_coords) > 0 else 0
 
-    # Mock "AI" logic: More regressions and erratic movement (high avg distance) -> higher risk score
-    # This is a gross oversimplification for the prototype.
     risk_score = (regression_ratio * 0.6) + (min(avg_distance / 100, 1) * 0.4)
-
-    # Add some randomness to make it feel more real, then clamp between 0 and 1.
     risk_score += random.uniform(-0.1, 0.1)
     return max(0.0, min(1.0, risk_score))
 
+
 # Clearly-labeled weight constants for score_reading_metrics
 WEIGHT_REGRESSION_RATIO = 0.50      # Weight for regression frequency (primary indicator)
-WEIGHT_FIXATION_DURATION = 0.25    # Weight for abnormal fixation duration (short/erratic or long decoding struggle)
-WEIGHT_FIXATION_RATE = 0.15        # Weight for abnormal fixation rate (fixations per second)
-WEIGHT_SACCADE_VELOCITY = 0.10     # Weight for low saccade velocity (sluggish progressive movements)
+WEIGHT_FIXATION_DURATION = 0.25    # Weight for abnormal fixation duration
+WEIGHT_FIXATION_RATE = 0.15        # Weight for abnormal fixation rate
+WEIGHT_SACCADE_VELOCITY = 0.10     # Weight for low saccade velocity
+
 
 def score_reading_metrics(metrics):
     """
-    Computes a dyslexia risk score between 0.0 and 1.0 from structured reading metrics.
-
-    Accepts a dictionary with keys:
-      - regressionRatio (float): Proportion of fixations that are regressions (0.0 to 1.0).
-      - avgFixationDuration (float): Average fixation duration in milliseconds.
-      - fixationsPerSecond (float): Reading rate in fixations per second.
-      - saccadeVelocity (float): Average saccade speed in px/ms.
-      - fixationCount (int/float): Total number of recorded fixations.
-
-    Returns:
-      float: Risk score bounded between 0.0 (lowest risk) and 1.0 (highest risk).
-             Returns 0.0 for empty or invalid metrics input.
+    Computes a heuristic dyslexia risk score between 0.0 and 1.0 from structured reading metrics.
     """
     if not metrics or not isinstance(metrics, dict):
         return 0.0
@@ -90,15 +108,12 @@ def score_reading_metrics(metrics):
     if fixation_count <= 0:
         return 0.0
 
-    # 1. Regression Ratio Sub-Score (0.0 to 1.0)
-    # Benchmark: >0.50 regression ratio indicates significant reading difficulty
-    regression_ratio = metrics.get('regressionRatio', 0.0)
+    # 1. Regression Ratio Sub-Score
+    regression_ratio = metrics.get('regressionRatio', metrics.get('regression_ratio', 0.0))
     s_regression = min(1.0, max(0.0, regression_ratio / 0.50))
 
-    # 2. Fixation Duration Sub-Score (0.0 to 1.0)
-    # Benchmark: Normal reading fixations range between 200ms and 300ms.
-    # Deviations below 200ms (erratic/unstable) or above 300ms (decoding struggle) increase risk score.
-    duration = metrics.get('avgFixationDuration', 250.0)
+    # 2. Fixation Duration Sub-Score
+    duration = metrics.get('avgFixationDuration', metrics.get('avg_fixation_duration', 250.0))
     if duration < 200.0:
         s_duration = min(1.0, (200.0 - duration) / 100.0)
     elif duration > 300.0:
@@ -106,10 +121,8 @@ def score_reading_metrics(metrics):
     else:
         s_duration = 0.0
 
-    # 3. Fixation Rate Sub-Score (0.0 to 1.0)
-    # Benchmark: Normal reading rate is 2.0 to 4.0 fixations/sec.
-    # Abnormally high (>4.0) or low (<2.0) rates increase risk score.
-    rate = metrics.get('fixationsPerSecond', 3.0)
+    # 3. Fixation Rate Sub-Score
+    rate = metrics.get('fixationsPerSecond', metrics.get('fixations_per_second', 3.0))
     if rate > 4.0:
         s_rate = min(1.0, (rate - 4.0) / 3.0)
     elif rate < 2.0:
@@ -117,12 +130,10 @@ def score_reading_metrics(metrics):
     else:
         s_rate = 0.0
 
-    # 4. Saccade Velocity Sub-Score (0.0 to 1.0)
-    # Benchmark: Saccade speeds below 0.6 px/ms indicate sluggish progressive moves
-    velocity = metrics.get('saccadeVelocity', 0.6)
+    # 4. Saccade Velocity Sub-Score
+    velocity = metrics.get('saccadeVelocity', metrics.get('saccade_velocity', 0.6))
     s_velocity = min(1.0, max(0.0, (0.6 - velocity) / 0.5)) if velocity < 0.6 else 0.0
 
-    # Calculate weighted total score
     risk_score = (
         (WEIGHT_REGRESSION_RATIO * s_regression) +
         (WEIGHT_FIXATION_DURATION * s_duration) +
@@ -132,8 +143,9 @@ def score_reading_metrics(metrics):
 
     return max(0.0, min(1.0, risk_score))
 
+
 def get_recommendation(risk_score):
-    """A mock recommender system based on the risk score."""
+    """A recommender system based on the risk score."""
     if risk_score < 0.3:
         return "Low risk detected. Recommended: Advanced phonics and fluency games."
     elif risk_score < 0.7:
@@ -141,32 +153,36 @@ def get_recommendation(risk_score):
     else:
         return "High risk detected. Recommended: Intensive, multi-sensory literacy intervention. Consider professional assessment."
 
+
 @app.route('/')
 def index():
     return render_template('index.html')
+
 
 @app.route('/analyze', methods=['POST'])
 def analyze():
     try:
         data = request.get_json() or {}
-        
+
         # Support legacy gazeData payload
         if 'gazeData' in data and 'metrics' not in data:
             gaze_data = data.get('gazeData', [])
             if not gaze_data:
                 logger.warning("Validation failure: empty legacy gazeData payload")
                 return jsonify({'success': False, 'error': 'Insufficient gaze data captured'}), 400
-            
+
             risk_score = mock_dyslexia_analysis(gaze_data)
             recommendation = get_recommendation(risk_score)
             logger.info("Processed legacy gazeData (%d points) | Risk score: %.2f", len(gaze_data), risk_score)
             return jsonify({
                 'success': True,
                 'risk_score': round(risk_score, 2),
+                'ml_risk_score': round(risk_score, 2),
                 'recommendation': recommendation,
+                'feature_importances': FEATURE_IMPORTANCES,
                 'metrics': {}
             })
-        
+
         # Extract metrics payload
         metrics = data.get('metrics', data)
         if not isinstance(metrics, dict):
@@ -190,17 +206,46 @@ def analyze():
         # Log incoming metrics
         logger.info("Incoming metrics payload: %s", metrics)
 
-        # 3. Compute score and recommendation
+        # 3. Compute heuristic score
         risk_score = score_reading_metrics(metrics)
-        recommendation = get_recommendation(risk_score)
 
-        # Log calculated score and recommendation
-        logger.info("Analysis success | Risk score: %.2f | Recommendation: %s", risk_score, recommendation)
+        # 4. Extract feature vector and compute ML risk score using loaded model
+        reg_ratio = float(metrics.get('regressionRatio', metrics.get('regression_ratio', 0.0)))
+        avg_dur = float(metrics.get('avgFixationDuration', metrics.get('avg_fixation_duration', 250.0)))
+        fix_rate = float(metrics.get('fixationsPerSecond', metrics.get('fixations_per_second', 3.0)))
+        sac_vel = float(metrics.get('saccadeVelocity', metrics.get('saccade_velocity', 0.6)))
+        gaze_var_y = float(metrics.get('gazeVarianceY', metrics.get('gaze_variance_y', 10.0)))
+
+        features_df = pd.DataFrame(
+            [[reg_ratio, avg_dur, fix_rate, sac_vel, gaze_var_y]],
+            columns=FEATURE_COLS
+        )
+
+        if dyslexia_model is not None:
+            try:
+                prob = dyslexia_model.predict_proba(features_df)[0][1]
+                ml_risk_score = round(float(prob), 2)
+            except Exception as err:
+                logger.error("Error during ML model inference: %s", err)
+                ml_risk_score = round(risk_score, 2)
+        else:
+            ml_risk_score = round(risk_score, 2)
+
+        # Use ml_risk_score (or primary score) for recommendation
+        recommendation = get_recommendation(ml_risk_score)
+
+        # Log calculated scores and recommendation
+        logger.info(
+            "Analysis success | Heuristic score: %.2f | ML risk score: %.2f | Recommendation: %s",
+            risk_score, ml_risk_score, recommendation
+        )
 
         return jsonify({
             'success': True,
             'risk_score': round(risk_score, 2),
+            'ml_risk_score': ml_risk_score,
             'recommendation': recommendation,
+            'feature_importances': FEATURE_IMPORTANCES,
             'metrics': metrics
         })
 
@@ -210,6 +255,7 @@ def analyze():
             'success': False,
             'error': str(e)
         }), 500
+
 
 if __name__ == '__main__':
     app.run(debug=True, port=5001)
