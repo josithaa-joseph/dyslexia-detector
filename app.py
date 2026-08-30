@@ -4,7 +4,7 @@ import random
 import json
 import joblib
 import numpy as np
-import pandas as pd
+
 from scipy import stats
 from flask import Flask, render_template, request, jsonify
 
@@ -216,23 +216,32 @@ def analyze():
         sac_vel = float(metrics.get('saccadeVelocity', metrics.get('saccade_velocity', 0.6)))
         gaze_var_y = float(metrics.get('gazeVarianceY', metrics.get('gaze_variance_y', 10.0)))
 
-        features_df = pd.DataFrame(
-            [[reg_ratio, avg_dur, fix_rate, sac_vel, gaze_var_y]],
-            columns=FEATURE_COLS
-        )
+        # Build 2D NumPy array in the model's feature order:
+        # [regression_ratio, avg_fixation_duration, fixations_per_second, saccade_velocity, gaze_variance_y]
+        features = np.array([[reg_ratio, avg_dur, fix_rate, sac_vel, gaze_var_y]])
 
+        feature_metrics = {
+            'regression_ratio': reg_ratio,
+            'avg_fixation_duration': avg_dur,
+            'fixations_per_second': fix_rate,
+            'saccade_velocity': sac_vel,
+            'gaze_variance_y': gaze_var_y,
+        }
+
+        is_ml_prediction = False
         if dyslexia_model is not None:
             try:
-                prob = dyslexia_model.predict_proba(features_df)[0][1]
-                ml_risk_score = round(float(prob), 2)
+                prob = dyslexia_model.predict_proba(features)[0][1]
+                ml_risk_score = float(prob * 100)
+                is_ml_prediction = True
             except Exception as err:
                 logger.error("Error during ML model inference: %s", err)
-                ml_risk_score = round(risk_score, 2)
+                ml_risk_score = round(risk_score * 100, 2)
         else:
-            ml_risk_score = round(risk_score, 2)
+            ml_risk_score = round(risk_score * 100, 2)
 
-        # Use ml_risk_score (or primary score) for recommendation
-        recommendation = get_recommendation(ml_risk_score)
+        # Use ml_risk_score (or primary score) for recommendation; convert back to 0-1 scale
+        recommendation = get_recommendation(ml_risk_score / 100.0)
 
         # Log calculated scores and recommendation
         logger.info(
@@ -244,8 +253,10 @@ def analyze():
             'success': True,
             'risk_score': round(risk_score, 2),
             'ml_risk_score': ml_risk_score,
+            'is_ml_prediction': is_ml_prediction,
             'recommendation': recommendation,
             'feature_importances': FEATURE_IMPORTANCES,
+            'feature_metrics': feature_metrics,
             'metrics': metrics
         })
 

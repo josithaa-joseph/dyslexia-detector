@@ -95,7 +95,7 @@ def test_exported_model_predict_proba():
         'gaze_variance_y'
     ]
     sample_df = pd.DataFrame([[0.15, 230.0, 3.2, 0.75, 10.0]], columns=feature_cols)
-    probabilities = model.predict_proba(sample_df)
+    probabilities = model.predict_proba(sample_df.values)
 
     assert len(probabilities) == 1
     assert len(probabilities[0]) == 2

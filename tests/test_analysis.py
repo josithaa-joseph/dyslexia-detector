@@ -1,3 +1,5 @@
+import os
+import numpy as np
 import pytest
 
 import app
@@ -116,9 +118,88 @@ def test_analyze_route_with_metrics_payload(client):
     data = response.get_json()
     assert data["success"] is True
     assert "risk_score" in data
+    assert "ml_risk_score" in data
+    assert "is_ml_prediction" in data
     assert "recommendation" in data
+    assert "feature_metrics" in data
     assert "metrics" in data
     assert data["metrics"]["fixationCount"] == 15
+
+
+def test_analyze_route_returns_ml_risk_score_and_feature_metrics(client):
+    """Verify that /analyze returns ml_risk_score in 0-100 range and correct feature_metrics
+    when the trained ML model is available."""
+    import app as app_module
+
+    payload = {
+        "metrics": {
+            "regressionRatio": 0.15,
+            "avgFixationDuration": 230.0,
+            "fixationsPerSecond": 3.2,
+            "saccadeVelocity": 0.75,
+            "gazeVarianceY": 10.0,
+            "fixationCount": 20,
+        }
+    }
+    response = client.post("/analyze", json=payload)
+    assert response.status_code == 200
+    data = response.get_json()
+
+    # ml_risk_score must be a percentage (0-100)
+    ml_risk_score = data["ml_risk_score"]
+    assert isinstance(ml_risk_score, float)
+    assert 0.0 <= ml_risk_score <= 100.0
+
+    # If the model file exists, is_ml_prediction should be True
+    if os.path.exists(app_module.MODEL_PATH):
+        assert data["is_ml_prediction"] is True
+
+    # feature_metrics must expose all 5 model features
+    feature_metrics = data["feature_metrics"]
+    expected_keys = [
+        "regression_ratio",
+        "avg_fixation_duration",
+        "fixations_per_second",
+        "saccade_velocity",
+        "gaze_variance_y",
+    ]
+    for key in expected_keys:
+        assert key in feature_metrics, f"feature_metrics missing key: {key}"
+
+    # Values should match the payload
+    assert feature_metrics["regression_ratio"] == pytest.approx(0.15)
+    assert feature_metrics["avg_fixation_duration"] == pytest.approx(230.0)
+    assert feature_metrics["fixations_per_second"] == pytest.approx(3.2)
+    assert feature_metrics["saccade_velocity"] == pytest.approx(0.75)
+    assert feature_metrics["gaze_variance_y"] == pytest.approx(10.0)
+
+
+def test_analyze_route_heuristic_fallback_when_no_model(client, monkeypatch):
+    """When dyslexia_model is None, is_ml_prediction must be False and
+    ml_risk_score should still be a valid percentage in 0-100 range."""
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "dyslexia_model", None)
+
+    payload = {
+        "metrics": {
+            "regressionRatio": 0.3,
+            "avgFixationDuration": 250.0,
+            "fixationsPerSecond": 3.0,
+            "saccadeVelocity": 0.6,
+            "gazeVarianceY": 12.0,
+            "fixationCount": 10,
+        }
+    }
+    response = client.post("/analyze", json=payload)
+    assert response.status_code == 200
+    data = response.get_json()
+
+    assert data["success"] is True
+    assert data["is_ml_prediction"] is False
+    ml_risk_score = data["ml_risk_score"]
+    assert isinstance(ml_risk_score, float)
+    assert 0.0 <= ml_risk_score <= 100.0
 
 
 def test_analyze_route_missing_required_keys(client):

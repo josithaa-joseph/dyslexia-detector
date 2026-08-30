@@ -41,10 +41,10 @@ def train_and_evaluate_model(model_save_path: str = 'ml/dyslexia_model.pkl'):
 
     # Initialize and train Random Forest Classifier
     clf = RandomForestClassifier(n_estimators=100, random_state=42)
-    clf.fit(X_train, y_train)
+    clf.fit(X_train.values, y_train)
 
     # Evaluate model predictions on test set
-    y_pred = clf.predict(X_test)
+    y_pred = clf.predict(X_test.values)
 
     acc = accuracy_score(y_test, y_pred)
     prec = precision_score(y_test, y_pred)
